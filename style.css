@@ -125,3 +125,69 @@ footer a{position:absolute;right:clamp(16px,5vw,76px);top:50%;transform:translat
 #notificationSettingsCard .csv-actions{display:flex;gap:9px;flex-wrap:wrap;margin:14px 0}
 #notificationSettingsCard .field-help{line-height:1.6}
 @media(max-width:650px){#notificationSettingsCard .csv-actions>*{flex:1 1 100%}}
+
+/* FENDY TECH STORE — footer stabil pada semua halaman katalog dan detail.
+   Hanya konten yang sedang tampil yang mengisi ruang kosong; footer tetap
+   setelah konten, dan menempel di bawah viewport bila konten lebih pendek. */
+html {
+  min-height: 100%;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100svh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Hero tetap pada tinggi alaminya. */
+body > #home {
+  flex: 0 0 auto;
+}
+
+/* Halaman katalog dan halaman detail bergantian menjadi area konten utama. */
+body > main#shop:not([hidden]),
+body > #detailView:not([hidden]) {
+  flex: 1 0 auto;
+  min-height: 0;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+/* Pertahankan lebar dan posisi tengah tanpa margin vertikal auto. */
+body > main#shop:not([hidden]) {
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+body > #detailView:not([hidden]) {
+  width: min(1200px, 92%);
+  margin-left: auto;
+  margin-right: auto;
+  margin-bottom: 0 !important;
+}
+
+body > footer {
+  flex: 0 0 auto;
+  width: 100%;
+  margin: auto 0 0 !important;
+}
+
+/* Elemen yang disembunyikan JS tidak boleh ikut mengambil ruang flex. */
+body > [hidden]:not(#home) {
+  display: none !important;
+}
+
+/* app.js memberi atribut hidden pada #home saat detail dibuka.
+   Tetap tampilkan hero Selamat Datang pada halaman detail. */
+body > #home[hidden] {
+  display: grid !important;
+}
+
+@media (max-width: 650px) {
+  body > #detailView:not([hidden]) {
+    width: 94%;
+  }
+}

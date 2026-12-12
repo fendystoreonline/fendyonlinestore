@@ -213,39 +213,60 @@ function persistOrderNotify(){localStorage.setItem(NOTIFY_STORE_KEY,JSON.stringi
 async function playOrderSound(){
  if(orderNotify.enabled===false)return;
  const volume=Math.max(0,Math.min(1,Number(orderNotify.volume??80)/100));
+ if(volume<=0)return;
  if(orderNotify.mode==="custom"&&orderNotify.customAudio){
-  try{const a=new Audio(orderNotify.customAudio);a.volume=volume;await a.play();return}catch(e){console.warn("Suara khusus gagal diputar",e)}
+  try{const a=new Audio(orderNotify.customAudio);a.volume=volume;a.preload="auto";await a.play();return}catch(e){console.warn("Suara khusus gagal diputar",e)}
  }
  try{
   const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
   const ctx=new AC();if(ctx.state==="suspended")await ctx.resume();
-  [880,1174].forEach((freq,i)=>{const osc=ctx.createOscillator(),gain=ctx.createGain();osc.type="sine";osc.frequency.value=freq;gain.gain.setValueAtTime(0,ctx.currentTime+i*.19);gain.gain.linearRampToValueAtTime(.22*volume,ctx.currentTime+i*.19+.025);gain.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+i*.19+.22);osc.connect(gain);gain.connect(ctx.destination);osc.start(ctx.currentTime+i*.19);osc.stop(ctx.currentTime+i*.19+.24)});setTimeout(()=>ctx.close(),900);
+  // Nada lebih tegas untuk dashboard yang sedang terbuka. Volume sistem tetap dikendalikan perangkat.
+  const notes=[880,1174,1396];
+  notes.forEach((freq,i)=>{
+   const start=ctx.currentTime+i*.22,osc=ctx.createOscillator(),gain=ctx.createGain();
+   osc.type="triangle";osc.frequency.value=freq;
+   gain.gain.setValueAtTime(.0001,start);
+   gain.gain.exponentialRampToValueAtTime(Math.max(.0001,.62*volume),start+.025);
+   gain.gain.exponentialRampToValueAtTime(.0001,start+.20);
+   osc.connect(gain);gain.connect(ctx.destination);osc.start(start);osc.stop(start+.22);
+  });
+  setTimeout(()=>ctx.close().catch(()=>{}),1100);
  }catch(e){console.warn("Audio not available",e)}
 }
 async function showOrderNotification(order){
+ // Notifikasi sistem ditampilkan oleh Service Worker melalui Web Push.
+ // Fungsi ini hanya memainkan bunyi tambahan ketika dashboard sedang terbuka.
  await playOrderSound();
- if("Notification"in window&&Notification.permission==="granted"){
-  try{new Notification("Pesanan baru masuk!",{body:`${order.order_code||"Order baru"} · ${order.customer_name||"Pelanggan"}`,icon:"logo-fendy.png",tag:"order-"+(order.id||Date.now()),renotify:false})}catch(e){}
- }
 }
 async function registerStoreWorker(){
- if(!("serviceWorker"in navigator))return;
- try{await navigator.serviceWorker.register("./service-worker.js");}catch(e){console.warn("PWA service worker:",e)}
+ if(!("serviceWorker"in navigator))return null;
+ try{
+  const reg=await navigator.serviceWorker.register("./service-worker.js",{updateViaCache:"none"});
+  reg.update().catch(()=>{});
+  return reg;
+ }catch(e){console.warn("PWA service worker:",e);return null}
 }
 function urlBase64ToUint8Array(base64){const padding="=".repeat((4-base64.length%4)%4),raw=atob((base64+padding).replace(/-/g,"+").replace(/_/g,"/"));return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)))}
 async function enableStorePush(){
- if(!("Notification"in window)||!("serviceWorker"in navigator)||!("PushManager"in window)){alert("Browser ini belum mendukung Push Notification.");return}
+ if(!("Notification"in window)||!("serviceWorker"in navigator)||!("PushManager"in window)){throw Error("Browser ini belum mendukung Web Push. Gunakan Chrome atau Edge versi terbaru.")}
+ if(!window.isSecureContext)throw Error("Push Notification memerlukan HTTPS. Buka website melalui alamat HTTPS.");
  const key=C.VAPID_PUBLIC_KEY||"";
- if(!key||key.includes("ISI_VAPID")){alert("Push saat aplikasi ditutup belum siap: isi VAPID_PUBLIC_KEY di config.js dan selesaikan setup Edge Function sesuai file NOTIFIKASI-PUSH-SETUP.txt.");return}
- const permission=await Notification.requestPermission();if(permission!=="granted"){alert("Izin notifikasi belum diberikan.");return}
+ if(!key||key.includes("ISI_VAPID"))throw Error("VAPID_PUBLIC_KEY belum diisi di config.js.");
+ const permission=await Notification.requestPermission();
+ if(permission!=="granted")throw Error("Izin notifikasi belum diizinkan pada pengaturan browser.");
  const reg=await navigator.serviceWorker.ready;
  let sub=await reg.pushManager.getSubscription();
  if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlBase64ToUint8Array(key)});
- const {data:{user}}=await db.auth.getUser();if(!user)throw Error("Sesi admin tidak ditemukan.");
- const {error}=await db.from("admin_push_subscriptions").upsert({user_id:user.id,endpoint:sub.endpoint,subscription:sub.toJSON(),updated_at:new Date().toISOString()},{onConflict:"user_id,endpoint"});
+ const {data:{user},error:userError}=await db.auth.getUser();
+ if(userError)throw userError;
+ if(!user)throw Error("Sesi admin tidak ditemukan. Silakan login ulang.");
+ const {error}=await db.from("admin_push_subscriptions").upsert({
+  user_id:user.id,endpoint:sub.endpoint,subscription:sub.toJSON(),updated_at:new Date().toISOString()
+ },{onConflict:"user_id,endpoint"});
  if(error)throw error;
- $("notifyStatus").textContent="Izin aktif dan perangkat berhasil didaftarkan untuk Push Notification.";
- alert("Notifikasi browser aktif dan perangkat sudah didaftarkan. Pastikan SQL dan Edge Function Push sudah dipasang agar order tetap terkirim saat dashboard ditutup.");
+ $("notifyStatus").textContent="✓ Perangkat ini terdaftar. Ulangi aktivasi pada HP dan PC agar keduanya menerima notifikasi.";
+ alert("Berhasil! Perangkat ini sudah terdaftar menerima Push Order. Lakukan aktivasi yang sama pada perangkat lain. Izinkan suara dan getaran notifikasi di pengaturan perangkat.");
+ return sub;
 }
 function initNotificationControls(){
  loadOrderNotify();
@@ -308,10 +329,18 @@ document.addEventListener("DOMContentLoaded",()=>{registerStoreWorker();initNoti
  $("loginForm").onsubmit=async e=>{e.preventDefault();msg("Memeriksa akun...");const {error}=await db.auth.signInWithPassword({email:$("email").value,password:$("password").value});if(error){msg(error.message);return}try{await beginAdminVerification()}catch(err){msg("Gagal menyiapkan verifikasi: "+(err.message||err));}}
  $("mfaForm").onsubmit=async e=>{e.preventDefault();const code=$("mfaCode").value.trim();if(!/^\d{6}$/.test(code)){msg("Masukkan kode 6 digit.");return}$("mfaSubmit").disabled=true;$("mfaSubmit").textContent="Memeriksa kode...";try{const {error}=await db.auth.mfa.challengeAndVerify({factorId:mfaFactorId,code});if(error)throw error;const {data:aal,error:aalError}=await db.auth.mfa.getAuthenticatorAssuranceLevel();if(aalError)throw aalError;if(aal?.currentLevel!=="aal2")throw Error("Verifikasi belum mencapai tingkat keamanan AAL2. Coba lagi.");await showDashboard()}catch(err){msg("Kode salah atau kedaluwarsa: "+(err.message||err));$("mfaCode").value="";$("mfaCode").focus()}finally{$("mfaSubmit").disabled=false;$("mfaSubmit").textContent=mfaMode==="enroll"?"Aktifkan dan masuk":"Verifikasi dan masuk"}}
  $("mfaCancel").onclick=async()=>{await db.auth.signOut();location.reload()};
- $("enableOrderNotifications").onclick=async()=>{if(!("Notification"in window)){alert("Browser ini tidak mendukung notifikasi desktop.");return}let permission=await Notification.requestPermission();alert(permission==="granted"?"Notifikasi pesanan berhasil diaktifkan.":"Izin notifikasi belum diberikan.")};$("logout").onclick=async()=>{await db.auth.signOut();location.reload()};db.auth.getSession().then(({data})=>{if(data.session)beginAdminVerification().catch(err=>msg("Verifikasi admin gagal: "+(err.message||err)))});
+ $("enableOrderNotifications").onclick=()=>enableStorePush().catch(e=>{console.error(e);alert("Gagal mengaktifkan notifikasi: "+(e.message||e))});$("logout").onclick=async()=>{await db.auth.signOut();location.reload()};db.auth.getSession().then(({data})=>{if(data.session)beginAdminVerification().catch(err=>msg("Verifikasi admin gagal: "+(err.message||err)))});
 document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{document.querySelectorAll("[data-tab]").forEach(x=>x.classList.toggle("active",x===b));["overview","categories","brands","products","banners","orders","tracking","social","map"].forEach(t=>$("tab-"+t).hidden=t!==b.dataset.tab);$("pageTitle").textContent=b.textContent.trim().replace(/^[^A-Za-z]+/,"")});
 ["brandSearch","productSearch","productStatusFilter"].forEach(id=>$(id)?.addEventListener(id==="productStatusFilter"?"change":"input",renderTables));
-function subscribeOrders(){if(!db)return;try{db.channel("admin-order-alerts").on("postgres_changes",{event:"INSERT",schema:"public",table:"orders"},payload=>{const a=$("orderAlert");a.hidden=false;a.textContent="🔔 Pesanan baru masuk: "+(payload.new.order_code||"Pesanan baru");showOrderNotification(payload.new);refresh()}).subscribe()}catch(e){console.warn("Realtime pesanan tidak aktif",e)}}
+function subscribeOrders(){
+ if(!db)return;
+ try{
+  db.channel("admin-order-alerts").on("postgres_changes",{event:"INSERT",schema:"public",table:"orders"},payload=>{
+   const a=$("orderAlert");a.hidden=false;a.textContent="🔔 Pesanan baru masuk: "+(payload.new.order_code||"Pesanan baru");
+   showOrderNotification(payload.new);refresh();
+  }).subscribe(status=>{if(status==="CHANNEL_ERROR"||status==="TIMED_OUT")console.warn("Realtime pesanan terputus:",status)});
+ }catch(e){console.warn("Realtime pesanan tidak aktif",e)}
+}
 $("adTarget").onchange=()=>{$("adBrandWrap").hidden=$("adTarget").value!=="brand";$("adProductsWrap").hidden=$("adTarget").value!=="products"};
 $("adProductSearch").oninput=()=>{let selected=[...document.querySelectorAll("[data-ad-product]:checked")].map(x=>x.value);renderBannerProducts($("adProductSearch").value);document.querySelectorAll("[data-ad-product]").forEach(c=>c.checked=selected.includes(c.value))};
 $("adImage").onchange=()=>{let f=$("adImage").files[0];if(f){$("adPreview").src=URL.createObjectURL(f);$("adPreview").hidden=false}};
